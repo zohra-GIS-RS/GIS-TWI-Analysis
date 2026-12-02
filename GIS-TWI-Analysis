@@ -1,0 +1,122 @@
+// ============================================================
+// TOPOGRAPHIC WETNESS INDEX (TWI) USING MERIT HYDRO (GEE)
+// TWI = ln( a / tan(β) )
+//   a = specific catchment area (m²/m), β = slope (radians)
+// ============================================================
+
+// 1. Study area boundary (replace with your own asset path)
+//var aoi = ee.FeatureCollection('users/yourname/your_asset');
+// Or use a rectangle instead:
+// var aoi = ee.Geometry.Rectangle([74.0, 35.5, 74.6, 36.0]);
+
+Map.centerObject(aoi, 10);
+
+// 2. Load MERIT Hydro (about 90 m): elevation + upstream drainage area
+var merit = ee.Image('MERIT/Hydro/v1_0_1');
+var elv = merit.select('elv');   // elevation (m)
+var upa = merit.select('upa');   // upstream drainage area (km²)
+
+// 3. Slope in degrees, then radians
+var slopeDeg = ee.Terrain.slope(elv);
+var slopeRad = slopeDeg.multiply(Math.PI / 180);
+
+// 4. Avoid division by zero on flat pixels
+var tanBeta = slopeRad.tan().max(0.001);
+
+// 5. Specific catchment area = upstream area (m²) / cell width (m)
+var cellSize = 90;
+var sca = upa.multiply(1e6).divide(cellSize);
+
+// 6. Calculate TWI and clip to the study area
+var twi = sca.divide(tanBeta).log().rename('TWI').clip(aoi);
+
+// 7. Visualization
+Map.addLayer(elv.clip(aoi), {min: 1000, max: 5000,
+  palette: ['green', 'yellow', 'brown', 'white']}, 'Elevation', false);
+Map.addLayer(slopeDeg.clip(aoi), {min: 0, max: 60,
+  palette: ['white', 'yellow', 'orange', 'red']}, 'Slope', false);
+Map.addLayer(twi, {min: 3, max: 20,
+  palette: ['#f7fbff', '#c6dbef', '#6baed6', '#2171b5', '#08306b']}, 'TWI');
+
+// 8. Classify TWI into 3 wetness classes (adjust thresholds to your area)
+var twiClass = ee.Image(0)
+  .where(twi.lt(8), 1)                          // Dry
+  .where(twi.gte(8).and(twi.lt(12)), 2)         // Moderately wet
+  .where(twi.gte(12), 3)                        // Very wet
+  .clip(aoi)
+  .rename('TWI_class');
+
+Map.addLayer(twiClass, {min: 1, max: 3,
+  palette: ['#fee08b', '#6baed6', '#08306b']}, 'TWI Classes', false);
+
+// 9. Statistics
+var stats = twi.reduceRegion({
+  reducer: ee.Reducer.minMax()
+    .combine(ee.Reducer.mean(), '', true)
+    .combine(ee.Reducer.stdDev(), '', true),
+  geometry: aoi.geometry(),
+  scale: 90,
+  maxPixels: 1e13,
+  bestEffort: true
+});
+print('TWI statistics:', stats);
+
+// 10. Area of each wetness class (km²)
+var areaImage = ee.Image.pixelArea().divide(1e6).addBands(twiClass);
+var classArea = areaImage.reduceRegion({
+  reducer: ee.Reducer.sum().group({groupField: 1, groupName: 'class'}),
+  geometry: aoi.geometry(),
+  scale: 90,
+  maxPixels: 1e13,
+  bestEffort: true
+});
+print('Area by TWI class (km²):', classArea);
+
+// 11. Histogram
+print(ui.Chart.image.histogram({
+  image: twi,
+  region: aoi.geometry(),
+  scale: 200,
+  maxPixels: 1e13
+}).setOptions({
+  title: 'TWI Distribution',
+  hAxis: {title: 'TWI'},
+  vAxis: {title: 'Pixel count'},
+  colors: ['#2171b5']
+}));
+
+// 12. Legend
+var legend = ui.Panel({style: {position: 'bottom-left', padding: '8px 15px'}});
+legend.add(ui.Label('TWI Classes', {fontWeight: 'bold'}));
+[
+  ['#fee08b', '< 8 Dry'],
+  ['#6baed6', '8–12 Moderately wet'],
+  ['#08306b', '> 12 Very wet']
+].forEach(function(c) {
+  legend.add(ui.Panel([
+    ui.Label('', {backgroundColor: c[0], padding: '8px', margin: '0 8px 4px 0'}),
+    ui.Label(c[1], {margin: '0 0 4px 0'})
+  ], ui.Panel.Layout.Flow('horizontal')));
+});
+Map.add(legend);
+
+// 13. Export to Google Drive (start from the Tasks tab)
+Export.image.toDrive({
+  image: twi,
+  description: 'TWI',
+  folder: 'GEE_exports',
+  region: aoi.geometry(),
+  scale: 90,
+  crs: 'EPSG:4326',
+  maxPixels: 1e13
+});
+
+Export.image.toDrive({
+  image: twiClass.toByte(),
+  description: 'TWI_classes',
+  folder: 'GEE_exports',
+  region: aoi.geometry(),
+  scale: 90,
+  crs: 'EPSG:4326',
+  maxPixels: 1e13
+});
